@@ -19,5 +19,5 @@ rustflags = [
     "-C",
     "link-arg=-Tkernel/link.ld",
     "-C",
-    "code-model=tiny",
+    "code-model=small",
 ]
