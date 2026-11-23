@@ -101,13 +101,13 @@ impl RunCommand {
             ])
             .args(self.extra_qemu_args);
 
-        #[cfg(target_os = "macos")]
         if self.arch == Arch::host() {
-            qemu.args(["-accel", "hvf"]);
-        }
-        #[cfg(target_os = "linux")]
-        if self.arch == Arch::host() && fs::exists("/dev/kvm")? {
-            qemu.args(["-accel", "kvm"]);
+            #[cfg(target_os = "linux")]
+            if fs::exists("/dev/kvm")? {
+                qemu.args(["-accel", "kvm"]);
+            }
+        } else {
+            qemu.args(["-accel", "tcg"]);
         }
 
         Ok(if qemu.status()?.success() {
