@@ -87,8 +87,6 @@ impl RunCommand {
             .args(["-device", "usb-kbd"])
             .args(["-device", "usb-mouse"])
             .args(["-device", "usb-storage,drive=usb0"])
-            // .args(["-device", "virtio-rng-device,rng=rng0"])
-            // .args(["-object", "rng-random,filename=/dev/urandom,id=rng0"])
             .args([OsStr::new("-drive"), &ovmf_code_option])
             .args([
                 "-drive",

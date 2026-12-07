@@ -7,14 +7,13 @@ use core::{
     slice,
 };
 
+use arch::KernelEntry;
 use primitives::elf::{Elf64, SegmentType};
 use uefi::{
     CStr16,
     boot::{AllocateType, MemoryType, SearchType},
-    data_types::PhysicalAddress,
     mem::memory_map::{MemoryMap as _, MemoryMapMut as _},
     prelude::*,
-    println,
     proto::{
         loaded_image::LoadedImage,
         media::{
@@ -25,20 +24,11 @@ use uefi::{
     },
 };
 
-type KernelEntry = cfg_select! {
-    target_arch = "x86_64" => {
-       extern "sysv64" fn() -> !
-    }
-    _ => {
-        extern "C" fn() -> !
-    }
-};
-
 #[entry]
 fn main() -> Status {
     uefi::helpers::init().unwrap();
     let kernel = actual_main();
-    println!("{kernel:x?}");
+    uefi::println!("{kernel:p}");
     // SAFETY:
     let _ = unsafe { boot::exit_boot_services(Some(MemoryType::LOADER_DATA)) };
     kernel();
@@ -97,19 +87,6 @@ fn actual_main() -> KernelEntry {
     };
     let read_size = kernel.read(kernel_read_buf).unwrap();
     let elf = Elf64::new(&kernel_read_buf[..read_size]).unwrap();
-    println!("{elf:#?}");
-    for seg in elf.segments() {
-        let seg = seg.unwrap();
-        println!(
-            "{:016x}..{:016x} (align: {:x}): {:x?} {:?} (file_size: {})",
-            seg.vaddr,
-            seg.vaddr + seg.mem_size,
-            seg.align,
-            seg.ty,
-            seg.flags,
-            seg.data.len()
-        );
-    }
     let (start, end) = elf
         .segments()
         .fold((u64::MAX, u64::MIN), |(start, end), seg| {
@@ -125,9 +102,13 @@ fn actual_main() -> KernelEntry {
         });
     let (start, end) = (
         start / (boot::PAGE_SIZE as u64) * boot::PAGE_SIZE as u64,
-        end.next_multiple_of(boot::PAGE_SIZE as u64),
+        end.checked_next_multiple_of(boot::PAGE_SIZE as u64)
+            .unwrap(),
     );
+    let page_count = (end - start) as usize / boot::PAGE_SIZE;
 
+    // When the environement provides random number generator protocol, we randomize the physical
+    // address to load the kernel.
     let rng_handle = {
         let mut buf = [MaybeUninit::uninit(); 16];
         match boot::locate_handle(SearchType::from_proto::<Rng>(), &mut buf) {
@@ -137,40 +118,36 @@ fn actual_main() -> KernelEntry {
         }
     };
 
-    let allocate_type = if let Some(rng_handle) = rng_handle {
+    let allocation_type = if let Some(rng_handle) = rng_handle {
         let mut rng = boot::open_protocol_exclusive::<Rng>(rng_handle).unwrap();
         let mut rand_bytes = [0u8; mem::size_of::<u64>()];
         rng.get_rng(None, &mut rand_bytes).unwrap();
-        let rand = PhysicalAddress::from_ne_bytes(rand_bytes);
-        start_page((end - start) as usize / boot::PAGE_SIZE, rand)
+        let rand = u64::from_ne_bytes(rand_bytes);
+        start_page(page_count, rand)
     } else {
         AllocateType::AnyPages
     };
 
-    let page = boot::allocate_pages(
-        allocate_type,
-        MemoryType::BOOT_SERVICES_CODE,
-        (end - start) as usize / boot::PAGE_SIZE,
-    )
-    .unwrap();
-    println!(
-        "kernel phys base: {:x?}..{:x}",
-        page,
-        page.addr().saturating_add((end - start) as usize),
-    );
-    let (start, end) = (start as usize, end as usize);
+    let page =
+        boot::allocate_pages(allocation_type, MemoryType::BOOT_SERVICES_CODE, page_count).unwrap();
+    let start = start as usize;
     // SAFETY:
-    let kernel_space = unsafe { slice::from_raw_parts_mut(page.as_ptr(), end - start) };
+    let kernel_space =
+        unsafe { slice::from_raw_parts_mut(page.as_ptr(), page_count * boot::PAGE_SIZE) };
+    uefi::println!("{:p}", kernel_space.as_ptr());
+    // Place the segments to the proper locations.
     for seg in elf.segments() {
         let seg = seg.unwrap();
+        uefi::println!("{seg:x?}");
         if seg.ty != SegmentType::LOAD {
             continue;
         }
 
-        let seg_start = seg.vaddr as usize;
+        let seg_start = seg.vaddr as usize - start;
         let copy_end = seg_start + seg.data.len();
-        kernel_space[seg_start - start..copy_end - start].copy_from_slice(seg.data);
-        kernel_space[copy_end - start..].fill(0);
+        uefi::println!("copy {seg_start:x}..{copy_end:x}");
+        kernel_space[seg_start..copy_end].copy_from_slice(seg.data);
+        kernel_space[copy_end..].fill(0);
     }
     // SAFETY:
     let entry = unsafe {
