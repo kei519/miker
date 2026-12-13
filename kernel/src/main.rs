@@ -30,7 +30,7 @@ core::arch::global_asm! {
                 _start:
                     adr x0, STACK
                     add sp, x0, 1 * 1024 * 1024
-                    b main
+                    b init
             "#
         }
         target_arch = "x86_64" => {
@@ -39,14 +39,14 @@ core::arch::global_asm! {
                 _start:
                     lea rsp, [STACK + rip]
                     add rsp, 1 * 1024 * 1024
-                    jmp main
+                    jmp init
             "#
         }
     }
 }
 
 #[unsafe(no_mangle)]
-fn main() {
+fn init() {
     loop {
         arch::hlt();
     }
